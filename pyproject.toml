@@ -1,7 +1,7 @@
 [project]
 name = "autonomous-software-agent"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.2.0"
+description = "A bounded, approval-gated coding agent built on LangGraph, Ollama, and MCP tools"
 readme = "README.md"
 authors = [
     { email = "kumargautam802108@gmail.com" }
@@ -9,8 +9,16 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "fastmcp>=4.0.3",
+    "langchain-core>=1.6.2",
     "langgraph>=1.2.11",
     "ollama>=0.6.2",
+    "pydantic>=2.13.5",
+    "typing-extensions>=4.16.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.0",
 ]
 
 [project.scripts]
@@ -22,3 +30,8 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "agent"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
