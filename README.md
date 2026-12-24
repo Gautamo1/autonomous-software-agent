@@ -1,4 +1,5 @@
 # Autonomous Software Agent
+**Portfolio:** [gautamo1.github.io](https://gautamo1.github.io) — case studies, architecture diagrams and verification notes.
 
 A small, bounded coding-agent CLI built on **LangGraph**, **Ollama**, and **MCP** (Model Context Protocol) tools. The agent reads a task, asks a local Ollama chat model what to do, executes MCP tools inside a workspace directory, and feeds the results back to the model until it produces a final answer.
 
