@@ -439,3 +439,56 @@ def test_runtime_passes_recursion_limit_scaled_to_max_steps():
     assert seen["config"] == {"recursion_limit": 45}
     assert seen["state"]["steps"] == 0
     assert [type(m).__name__ for m in seen["state"]["messages"]] == ["SystemMessage", "HumanMessage"]
+
+
+class BlockingLLM:
+    """Synchronous LLM that blocks like a hung Ollama HTTP call."""
+
+    def __init__(self, release):
+        self.release = release
+        self.started = False
+
+    def chat(self, messages, tools):
+        self.started = True
+        self.release.wait(5)
+        return LLMResponse(content="late")
+
+
+def test_runtime_timeout_fires_while_sync_llm_call_is_blocked():
+    import threading
+
+    release = threading.Event()
+    llm = BlockingLLM(release)
+    mcp = FakeMCP(tools=[])
+    agent = Agent(llm, mcp, max_steps=2)
+    runtime = AgentRuntime(agent, build_agent_graph(agent), mcp, timeout_seconds=0.05)
+
+    async def main():
+        started = time.monotonic()
+        try:
+            with pytest.raises(AgentTimeoutError, match="0.05s timeout"):
+                await runtime.run("do something")
+            return time.monotonic() - started
+        finally:
+            release.set()
+
+    elapsed = asyncio.run(main())
+    assert llm.started is True
+    assert elapsed < 0.5
+
+
+def test_async_llm_chat_is_awaited_directly():
+    class AsyncLLM:
+        def __init__(self):
+            self.calls = []
+
+        async def chat(self, messages, tools):
+            self.calls.append((list(messages), list(tools)))
+            return LLMResponse(content="async done")
+
+    llm = AsyncLLM()
+    mcp = FakeMCP(tools=[])
+    agent = Agent(llm, mcp, max_steps=2)
+
+    assert asyncio.run(AgentRuntime(agent, build_agent_graph(agent), mcp, timeout_seconds=5).run("q")) == "async done"
+    assert len(llm.calls) == 1

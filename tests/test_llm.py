@@ -1,6 +1,7 @@
 """Tests for the Ollama adapter with the network call mocked."""
 from types import SimpleNamespace
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from agent import llm as llm_module
@@ -74,8 +75,8 @@ def test_serialize_message_maps_roles_and_tool_metadata():
 def test_chat_parses_multiple_tool_calls_without_debug_print(monkeypatch, capsys):
     captured = {}
 
-    def fake_chat(model, messages, tools):
-        captured.update(model=model, messages=messages, tools=tools)
+    def fake_chat(model, messages, tools, options):
+        captured.update(model=model, messages=messages, tools=tools, options=options)
         return SimpleNamespace(
             message=SimpleNamespace(
                 content="thinking",
@@ -101,6 +102,7 @@ def test_chat_parses_multiple_tool_calls_without_debug_print(monkeypatch, capsys
     assert captured["model"] == "qwen-test"
     assert captured["messages"] == [{"role": "user", "content": "please read"}]
     assert captured["tools"][0]["function"]["name"] == "read_file"
+    assert captured["options"] == {"temperature": 0}
     # The old implementation printed the raw response to stdout on every call.
     assert capsys.readouterr().out == ""
 
@@ -114,3 +116,45 @@ def test_chat_with_no_tool_calls_returns_empty_list(monkeypatch):
     response = OllamaLLM("m").chat(messages=[HumanMessage(content="q")], tools=[])
     assert response.content == "final"
     assert response.tool_calls == []
+
+
+def test_chat_with_timeout_uses_dedicated_client_and_deterministic_options(monkeypatch):
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, timeout=None):
+            captured["timeout"] = timeout
+
+        def chat(self, **kwargs):
+            captured["kwargs"] = kwargs
+            return SimpleNamespace(
+                message=SimpleNamespace(
+                    content="ok",
+                    tool_calls=[
+                        SimpleNamespace(
+                            function=SimpleNamespace(name="read_file", arguments={"path": "a"})
+                        )
+                    ],
+                )
+            )
+
+    def fail_module_chat(**kwargs):
+        raise AssertionError("module-level chat should not be used when a timeout is set")
+
+    monkeypatch.setattr(llm_module, "Client", FakeClient)
+    monkeypatch.setattr(llm_module, "chat", fail_module_chat)
+
+    adapter = OllamaLLM("m", timeout=2.5)
+    response = adapter.chat(messages=[HumanMessage(content="hi")], tools=[_tool()])
+
+    assert captured["timeout"] == 2.5
+    assert captured["kwargs"]["model"] == "m"
+    assert captured["kwargs"]["options"] == {"temperature": 0}
+    assert response.content == "ok"
+    assert response.tool_calls[0].name == "read_file"
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, "5", float("nan"), float("inf")])
+def test_ollama_llm_rejects_invalid_timeout(bad):
+    with pytest.raises(ValueError, match="timeout"):
+        OllamaLLM("m", timeout=bad)

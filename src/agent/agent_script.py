@@ -79,10 +79,22 @@ class Agent:
             )
             return {"messages": [message]}
 
-        response = self.llm.chat(
-            messages=state["messages"],
-            tools=state["tools"],
-        )
+        # ``OllamaLLM.chat`` (and most test doubles) are synchronous; offload
+        # them so the runtime's asyncio timeout can fire while Ollama hangs.
+        chat = self.llm.chat
+        if inspect.iscoroutinefunction(chat):
+            response = await chat(
+                messages=state["messages"],
+                tools=state["tools"],
+            )
+        else:
+            response = await asyncio.to_thread(
+                chat,
+                messages=state["messages"],
+                tools=state["tools"],
+            )
+            if inspect.isawaitable(response):
+                response = await response
 
         tool_calls = [
             {

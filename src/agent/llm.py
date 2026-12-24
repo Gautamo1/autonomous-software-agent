@@ -1,11 +1,12 @@
 """Ollama chat-model adapter implementing the minimal LLM interface."""
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 
 from langchain_core.messages import BaseMessage
-from ollama import chat
+from ollama import Client, chat
 from pydantic import BaseModel, Field
 
 from agent.mcp_protocol import Tool
@@ -28,9 +29,21 @@ class LLM(ABC):
 
 
 class OllamaLLM(LLM):
-    def __init__(self, model_name: str):
+    def __init__(self, model_name: str, timeout: float | None = None):
         super().__init__()
+        if timeout is not None and (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ValueError("timeout must be a positive finite number")
         self.model_name = model_name
+        self.timeout = float(timeout) if timeout is not None else None
+        # When a timeout is configured, use a dedicated client whose HTTP
+        # timeout bounds each blocking Ollama request (the module-level
+        # ``chat`` helper otherwise uses the library default).
+        self._client = Client(timeout=self.timeout) if self.timeout is not None else None
 
     def create_tool(self, tool: Tool) -> dict:
         schema_data = dict(tool.input_schema or {})
@@ -81,11 +94,16 @@ class OllamaLLM(LLM):
         tool_definitions = self.create_tools(tools)
         ollama_messages = [self.serialize_message(message) for message in messages]
 
-        response = chat(
-            model=self.model_name,
-            messages=ollama_messages,
-            tools=tool_definitions,
-        )
+        request = {
+            "model": self.model_name,
+            "messages": ollama_messages,
+            "tools": tool_definitions,
+            "options": {"temperature": 0},
+        }
+        if self._client is not None:
+            response = self._client.chat(**request)
+        else:
+            response = chat(**request)
 
         tool_calls: List[ToolCall] = []
         native_tool_calls = getattr(response.message, "tool_calls", None) or []

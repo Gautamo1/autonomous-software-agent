@@ -6,7 +6,7 @@ import asyncio
 import sys
 from typing import Awaitable, Callable, Sequence
 
-from agent.agent_script import Agent, AgentRuntime, build_agent_graph
+from agent.agent_script import Agent, AgentRuntime, AgentTimeoutError, build_agent_graph
 from agent.config import AgentSettings, load_config, load_settings
 from agent.llm import OllamaLLM
 from agent.mcp_client import MCPClient
@@ -120,7 +120,9 @@ async def run(
     timeout = settings.timeout_seconds if timeout is None else timeout
 
     config = load_config(workspace_path)
-    llm = OllamaLLM(model)
+    # Bound each individual Ollama HTTP request by the run timeout as well;
+    # cancelling an asyncio task does not stop a thread blocked on a socket.
+    llm = OllamaLLM(model, timeout=timeout)
     mcp = MCPClient(config)
 
     if approval_handler is None:
@@ -131,12 +133,29 @@ async def run(
     if not task.strip():
         raise ValueError("Task must not be empty")
 
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + float(timeout)
+
+    def remaining() -> float:
+        left = deadline - loop.time()
+        if left <= 0:
+            raise AgentTimeoutError(f"Agent run exceeded the {timeout:g}s timeout")
+        return left
+
     try:
-        await mcp.connect()
+        # Connection setup shares the overall deadline instead of running
+        # outside the runtime timeout.
+        await asyncio.wait_for(mcp.connect(), timeout=remaining())
         agent = Agent(llm, mcp, max_steps=max_steps, approval_handler=approval_handler)
         graph = build_agent_graph(agent)
-        runtime = AgentRuntime(agent, graph, mcp, timeout_seconds=timeout)
+        runtime = AgentRuntime(
+            agent, graph, mcp, timeout_seconds=max(remaining(), 1e-3)
+        )
         return await runtime.run(task.strip())
+    except AgentTimeoutError:
+        raise
+    except asyncio.TimeoutError as exc:
+        raise AgentTimeoutError(f"Agent run exceeded the {timeout:g}s timeout") from exc
     finally:
         await mcp.disconnect()
 

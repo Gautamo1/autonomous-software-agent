@@ -1,5 +1,6 @@
 """Tests for CLI parsing, wiring, approval prompt and exit codes."""
 import asyncio
+import time
 
 import pytest
 
@@ -148,8 +149,9 @@ class FakeOllama:
     instances = []
     scripted = []
 
-    def __init__(self, model_name):
+    def __init__(self, model_name, timeout=None):
         self.model_name = model_name
+        self.timeout = timeout
         self.calls = []
         FakeOllama.instances.append(self)
 
@@ -207,6 +209,7 @@ def test_run_wires_model_config_workspace_and_disconnects(tmp_path, fake_agent_d
     assert result == "Finished"
     llm = FakeOllamaCls.instances[0]
     assert llm.model_name == "my-model"
+    assert llm.timeout == 5
     assert llm.calls[0][0][-1].content == "hello"
     mcp = FakeMCPCls.instances[0]
     assert mcp.connected is True
@@ -235,6 +238,27 @@ def test_run_rejects_empty_task_before_connecting(tmp_path, fake_agent_deps):
     with pytest.raises(ValueError, match="Task must not be empty"):
         asyncio.run(cli.run(workspace, task="   ", auto_approve=True))
     assert FakeMCPCls.instances[0].connected is False
+
+
+def test_run_times_out_a_hanging_mcp_connect_and_disconnects(tmp_path, fake_agent_deps, monkeypatch):
+    _FakeOllamaCls, FakeMCPCls = fake_agent_deps
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    created = []
+
+    class HangingConnectMCP(FakeMCPCls):
+        async def connect(self):
+            created.append(self)
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(cli, "MCPClient", HangingConnectMCP)
+
+    started = time.monotonic()
+    with pytest.raises(cli.AgentTimeoutError, match="0.05s timeout"):
+        asyncio.run(cli.run(workspace, task="do it", timeout=0.05, auto_approve=True))
+    elapsed = time.monotonic() - started
+    assert elapsed < 1.0
+    assert created and created[0].disconnected is True
 
 
 def test_run_auto_approve_allows_write_and_custom_handler_denies(tmp_path, fake_agent_deps):

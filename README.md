@@ -3,8 +3,9 @@
 A small, bounded coding-agent CLI built on **LangGraph**, **Ollama**, and **MCP** (Model Context Protocol) tools. The agent reads a task, asks a local Ollama chat model what to do, executes MCP tools inside a workspace directory, and feeds the results back to the model until it produces a final answer.
 
 > **Phase 2 remediation status**
-> - **108 tests pass** locally on Python 3.12 (LLM/MCP/Ollama network calls are replaced by fakes; no live Ollama or MCP server was available in the remediation environment).
+> - **118 tests pass locally on Python 3.12** (LLM/MCP/Ollama network calls are replaced by fakes; no live Ollama or MCP server was available in the remediation environment).
 > - Reliability and safety gaps fixed: documented launch command did nothing; only the first of multiple tool calls was executed; every tool-call ID was hardcoded to `call_0`; there was no step limit/timeout; tool errors were ignored; mutating tools ran without approval; the model name and Windows-only MCP commands were hardcoded; direct dependencies were missing from `pyproject.toml`.
+> - **Phase 3 follow-up:** synchronous Ollama calls are offloaded so the runtime timeout can fire; Ollama requests use a bounded client timeout and `temperature: 0`; MCP connection setup shares the overall run deadline; invalid timeouts are rejected; the stray tracked root `__init__.py` was removed.
 > - **Not verified locally:** a real Ollama generation and real `npx`/`uvx` MCP server connections (Ollama is not installed here and `npx.cmd`/`uvx` were not exercised). See [Unverified](#-not-verified-in-phase-2).
 
 ---
@@ -39,7 +40,7 @@ A small, bounded coding-agent CLI built on **LangGraph**, **Ollama**, and **MCP*
 │   ├── mcp_protocol.py          # Tool / ToolResult / MCP abstract interface
 │   └── mcp_inspect.py           # Utility: connect and print available MCP tools
 ├── src/workspace/               # Default workspace folder (used in examples)
-├── tests/                       # pytest suite (108 tests, faked external services)
+├── tests/                       # pytest suite (118 tests, faked external services)
 └── .github/workflows/ci.yml     # CI: uv sync --frozen, compileall, pytest
 ```
 
@@ -129,15 +130,15 @@ uv sync --frozen
 uv run pytest
 ```
 
-Local result (Python 3.12.14, Windows, `uv sync --frozen`): **108 passed in 3.58 s**. No network, Ollama daemon, or MCP server is contacted.
+Local result (Python 3.12.14, Windows, repo `.venv`): **118 passed in 5.19 s**. No network, Ollama daemon, or MCP server is contacted.
 
 | Area | Test file | Coverage |
 |---|---|---|
 | Config & policy | `tests/test_config.py` | Default `mcp.json` portability, workspace injection, `AGENT_MCP_CONFIG` override, malformed config rejection, env settings parsing/fallbacks, read-only vs risky tools |
-| LLM adapter | `tests/test_llm.py` | Tool schema conversion, message role/tool-call serialization, multiple tool calls parsed, no debug stdout noise |
+| LLM adapter | `tests/test_llm.py` | Tool schema conversion, message role/tool-call serialization, multiple tool calls parsed, deterministic options, timeout client and validation, no debug stdout noise |
 | MCP adapter | `tests/test_mcp_client.py` | Idempotent connect, connect error wrapping/cleanup, disconnect, tool listing, text joining, `is_error` propagation, exception wrapping (FastMCP `Client` faked) |
-| Agent loop | `tests/test_agent.py` | Single call roundtrip with unique IDs, multi-call execution, unique IDs across turns, error propagation, exceptions, approval allow/deny/fail-closed, step cap, runtime timeout, recursion limit, content extraction |
-| CLI | `tests/test_cli.py` | Argument parsing/validation, wiring of model/workspace/approval, interrupt/error exit codes, interactive prompt parsing, `--yes`, handler injection |
+| Agent loop | `tests/test_agent.py` | Single call roundtrip with unique IDs, multi-call execution, unique IDs across turns, error propagation, exceptions, approval allow/deny/fail-closed, blocking sync LLM offload, async chat awaiting, step cap, runtime timeout, recursion limit, content extraction |
+| CLI | `tests/test_cli.py` | Argument parsing/validation, wiring of model/workspace/approval, LLM timeout wiring, MCP connect shared-deadline timeout and disconnect, interrupt/error exit codes, interactive prompt parsing, `--yes`, handler injection |
 
 CI (`.github/workflows/ci.yml`) runs on Python 3.12 with `uv sync --frozen`, byte-compiles `src` and `tests`, then runs `uv run pytest`. It has not yet run on GitHub because nothing was pushed.
 
